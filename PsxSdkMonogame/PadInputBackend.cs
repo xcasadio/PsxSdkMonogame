@@ -35,12 +35,39 @@ public static class PadButton
 // same 16-bit active-low halfword per port that the BIOS driver writes, so LibEtc.PadRead keeps
 // returning its one's complement unchanged and no original control flow moves.
 //
-// Threading: the runtime runs on its own thread and is parked at the frame baton while the host
-// draws, so the host samples the devices once per frame through Poll() and the runtime only ever
+// Threading: the host samples the devices once per frame through Poll(), and the runtime only ever
 // reads the published snapshot. Nothing here calls into MonoGame from the runtime thread.
+//
+// Do NOT read that as "the two threads never overlap". Poll() runs in Game1.Update, and the frame
+// baton parks the runtime only between WaitFrameReadyAndPresent and ReleaseGame — both inside
+// Game1.Draw — so across Update the runtime is running. A single volatile word tolerates that, but
+// anything that reads state and then publishes based on it does not; see s_padGate below.
 public static class PadInputBackend
 {
-    private static volatile uint s_published = 0xFFFFFFFF;
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: "no button pressed", both ports, in the active-low form the BIOS pad buffer holds.
+    // Named rather than repeated because the mute latch below both publishes it and tests for it.
+    private const uint AllReleased = 0xFFFFFFFF;
+
+    private static volatile uint s_published = AllReleased;
+
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: guards the latch and the publish as one operation.
+    //
+    // The two are NOT already serialised, and assuming they were is the mistake this comment
+    // exists to prevent. Poll runs on the HOST thread from Game1.Update; MuteUntilRelease is
+    // called from the RUNTIME thread, inside LoadExec. The frame baton parks the runtime only
+    // between WaitFrameReadyAndPresent and ReleaseGame, and ReleaseGame is the last thing
+    // Game1.Draw does — so the runtime runs freely right across the following Update. Without this
+    // gate, a Poll that had already sampled a held word could store it AFTER MuteUntilRelease
+    // returned, republishing for one frame exactly the state the latch exists to withhold, on
+    // exactly the frame the incoming overlay first reads the pad.
+    private static readonly object s_padGate = new();
+
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: set at an overlay switch, cleared by the first sample that reads all-released.
+    // Every access is inside s_padGate, which is why it needs no volatile of its own.
+    private static bool s_muteUntilRelease;
 
     // JUSTIFICATION: backend MonoGame only
     // RELATION: opt-in trace of the sampled pad word, on the same DBZ_*_DIAG pattern as the rest of
@@ -86,6 +113,57 @@ public static class PadInputBackend
     public static uint PublishedActiveLow => s_published;
 
     // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: makes one physical press reach exactly one overlay, which on the console is what
+    // the drive's own seek time did for free.
+    //
+    // On the console an overlay switch costs about 1.6 s of disc access, so a button pressed to
+    // end one overlay has long been released by the time the next one first polls the pad. Here
+    // the two polls are about 66 ms apart — well inside a human keypress — so without this the
+    // incoming overlay reads the outgoing overlay's press as its own and consumes it a second
+    // time. That is not hypothetical: it is why one press used to skip BOTH startup movies.
+    //
+    // The port used to buy the gap back by modelling the disc latency (LibCd.WaitDiscLoad, since
+    // removed): burning real frames to reproduce a wait that has no cause on desktop, where the
+    // file is simply read. This does it on the side the problem is actually on. Called from the
+    // four PsxSdkBridges.Activate* entry points, which every LoadExec passes through.
+    //
+    // The published word is set here as well as latched, and that matters: the caller is on the
+    // runtime thread and the incoming overlay may read the pad before the host thread's next
+    // Poll, so leaving the correction to Poll alone would leave one readable frame of the old
+    // held word.
+    //
+    // Edge detection at the button tests would not do this job. TITLE.EXE and VS.EXE already
+    // derive rising edges (ProcessPadInput @ 0x800578A8, and its VS.EXE twin FUN_80061800 @
+    // 0x80061800), and both are defeated at exactly this moment: their previous-state global is 0
+    // on the first frame of a fresh overlay, so a still-held button reads as a rising edge.
+    // Withholding the state at the source closes the level tests and that phantom edge at once.
+    public static void MuteUntilRelease()
+    {
+        lock (s_padGate)
+        {
+            s_muteUntilRelease = true;
+            s_published = AllReleased;
+        }
+    }
+
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: the latch's only observable, and it exists to be tested rather than used. Nothing
+    // in the transliterated runtime reads it. PadMuteValidation needs it because the published
+    // word cannot show the latch CLEARING: with no key held, an armed latch and a cleared one both
+    // publish AllReleased, so a bench watching only the published word would pass just as happily
+    // against an implementation that never lets go.
+    public static bool MuteActive
+    {
+        get
+        {
+            lock (s_padGate)
+            {
+                return s_muteUntilRelease;
+            }
+        }
+    }
+
+    // JUSTIFICATION: PSX hardware adaptation only
     // RELATION: the BIOS pad driver's status byte at buffer offset +0, which the InitPAD path
     // reads as presence (0 = pad present). LibEtc's PadRead path has no equivalent — its single
     // 32-bit word carries buttons only — so this is published separately rather than folded into
@@ -106,7 +184,33 @@ public static class PadInputBackend
         ushort port1 = (ushort)(SamplePort(PlayerIndex.One, keyboardIsPort1: true) & ~s_forced);
         ushort port2 = SamplePort(PlayerIndex.Two, keyboardIsPort1: false);
         uint sampled = (uint)(port2 << 16) | port1;
-        s_published = sampled;
+
+        // The devices are read above, outside the gate, because they are the host's own API and
+        // must not be called with a lock held. Everything the latch touches is decided here, in
+        // one indivisible step: whichever of Poll and MuteUntilRelease enters second re-reads the
+        // latch it actually finds, so neither can undo the other. See s_padGate above for why the
+        // two really do race.
+        //
+        // The release is tested against the word that would be PUBLISHED, DBZ_PAD_FORCE included.
+        // That is deliberate: a forced mask stands for a button held down, and a button held down
+        // is precisely what should keep the latch shut.
+        lock (s_padGate)
+        {
+            if (s_muteUntilRelease)
+            {
+                if (sampled == AllReleased)
+                {
+                    s_muteUntilRelease = false;
+                }
+                else
+                {
+                    sampled = AllReleased;
+                }
+            }
+
+            s_published = sampled;
+        }
+
         s_port1Connected = true;
         s_port2Connected = GamePad.GetState(PlayerIndex.Two).IsConnected;
 
