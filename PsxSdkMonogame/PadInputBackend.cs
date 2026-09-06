@@ -65,9 +65,19 @@ public static class PadInputBackend
     private static readonly object s_padGate = new();
 
     // JUSTIFICATION: PSX hardware adaptation only
-    // RELATION: set at an overlay switch, cleared by the first sample that reads all-released.
-    // Every access is inside s_padGate, which is why it needs no volatile of its own.
-    private static bool s_muteUntilRelease;
+    // RELATION: "no button pressed" for ONE port, the low halfword of AllReleased.
+    private const ushort PortReleased = 0xFFFF;
+
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: set at an overlay switch, cleared by the first sample in which THAT PORT reads
+    // all-released. Every access is inside s_padGate, which is why they need no volatile.
+    //
+    // Per port, not per pad. The first version tested both ports as one 32-bit word, which meant a
+    // button held on port 2 across an overlay switch kept port 1 muted as well — one player could
+    // hold the other's controls hostage. The two ports are independent devices on the console and
+    // are independent here; a press only ever needs withholding from the pad that made it.
+    private static bool s_mutePort1;
+    private static bool s_mutePort2;
 
     // JUSTIFICATION: backend MonoGame only
     // RELATION: opt-in trace of the sampled pad word, on the same DBZ_*_DIAG pattern as the rest of
@@ -141,7 +151,8 @@ public static class PadInputBackend
     {
         lock (s_padGate)
         {
-            s_muteUntilRelease = true;
+            s_mutePort1 = true;
+            s_mutePort2 = true;
             s_published = AllReleased;
         }
     }
@@ -158,7 +169,33 @@ public static class PadInputBackend
         {
             lock (s_padGate)
             {
-                return s_muteUntilRelease;
+                return s_mutePort1 || s_mutePort2;
+            }
+        }
+    }
+
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: the per-port latch state, exposed so the asymmetry can be tested. MuteActive alone
+    // cannot show it: it is the OR of the two, so a latch that muted both ports forever and one
+    // that correctly clears each on its own sample look identical through it.
+    public static bool MutePort1Active
+    {
+        get
+        {
+            lock (s_padGate)
+            {
+                return s_mutePort1;
+            }
+        }
+    }
+
+    public static bool MutePort2Active
+    {
+        get
+        {
+            lock (s_padGate)
+            {
+                return s_mutePort2;
             }
         }
     }
@@ -183,7 +220,6 @@ public static class PadInputBackend
     {
         ushort port1 = (ushort)(SamplePort(PlayerIndex.One, keyboardIsPort1: true) & ~s_forced);
         ushort port2 = SamplePort(PlayerIndex.Two, keyboardIsPort1: false);
-        uint sampled = (uint)(port2 << 16) | port1;
 
         // The devices are read above, outside the gate, because they are the host's own API and
         // must not be called with a lock held. Everything the latch touches is decided here, in
@@ -191,28 +227,45 @@ public static class PadInputBackend
         // latch it actually finds, so neither can undo the other. See s_padGate above for why the
         // two really do race.
         //
-        // The release is tested against the word that would be PUBLISHED, DBZ_PAD_FORCE included.
-        // That is deliberate: a forced mask stands for a button held down, and a button held down
-        // is precisely what should keep the latch shut.
+        // The release is tested against the halfword that would be PUBLISHED, DBZ_PAD_FORCE
+        // included. That is deliberate: a forced mask stands for a button held down, and a button
+        // held down is precisely what should keep that port's latch shut.
+        //
+        // Each port clears on its own sample, so one player releasing does not un-mute the other
+        // and one player holding does not keep the other muted.
         lock (s_padGate)
         {
-            if (s_muteUntilRelease)
+            if (s_mutePort1)
             {
-                if (sampled == AllReleased)
+                if (port1 == PortReleased)
                 {
-                    s_muteUntilRelease = false;
+                    s_mutePort1 = false;
                 }
                 else
                 {
-                    sampled = AllReleased;
+                    port1 = PortReleased;
                 }
             }
 
-            s_published = sampled;
+            if (s_mutePort2)
+            {
+                if (port2 == PortReleased)
+                {
+                    s_mutePort2 = false;
+                }
+                else
+                {
+                    port2 = PortReleased;
+                }
+            }
+
+            s_published = (uint)(port2 << 16) | port1;
         }
 
         s_port1Connected = true;
         s_port2Connected = GamePad.GetState(PlayerIndex.Two).IsConnected;
+
+        uint sampled = s_published;
 
         if (s_diag && sampled != s_lastTraced)
         {

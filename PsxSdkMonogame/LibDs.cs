@@ -12,6 +12,37 @@ public static class LibDs
     // deriving the disc root from wherever it keeps the rest of the disc image.
     public static Func<string, string> DiscFileResolver;
 
+    // JUSTIFICATION: desktop adaptation — the same ISO-to-host translation as DiscFileResolver,
+    // but WITHOUT the existence test: it answers "where would this have been?" rather than "is it
+    // there?". Installed by the same code, from the same transform, so the two cannot drift.
+    //
+    // It exists to make a miss diagnosable. DiscFileResolver returns null and keeps its reasoning
+    // to itself, so a failure could only ever be reported as the ISO path the game asked for —
+    // and an ISO path still carries its ";1" version suffix and its leading backslash, which reads
+    // exactly like a filename-handling bug. It is not one: the translation is correct and the file
+    // is simply absent. Naming the host path that was probed says that immediately.
+    public static Func<string, string> DiscPathDescriber;
+
+    // JUSTIFICATION: desktop adaptation — safe accessor for the hook above, for error messages.
+    // Falls back to the ISO path when no describer is installed, so a diagnostic can never be the
+    // thing that throws.
+    public static string DescribeDiscPath(string isoPath)
+    {
+        if (isoPath == null)
+        {
+            return "(null)";
+        }
+
+        try
+        {
+            return DiscPathDescriber?.Invoke(isoPath) ?? isoPath;
+        }
+        catch
+        {
+            return isoPath;
+        }
+    }
+
     // JUSTIFICATION: desktop adaptation — a raw-sector reader positioned on an already-open disc
     // file, wired up by DsRead2 when it's asked for streaming mode (mode & 0x100) and consumed by
     // LibCd.StGetNext's synchronous ingest. The exposed sector is always the existing 2336-byte
