@@ -3,20 +3,32 @@ using System.Threading;
 
 namespace PsxSdkMonogame;
 
-// JUSTIFICATION: PSX hardware adaptation only — see docs/plan-vsync-baton-thread-2026-07-23.md.
+// JUSTIFICATION: PSX hardware adaptation only — designed for the Parasite Eve port and recorded
+// in that repository's docs/plan-vsync-baton-thread-2026-07-23.md, which is NOT in the DBZ tree.
 //
 // Adapts the PSX vertical-retrace wait (VSync) to a desktop host frame loop. On console, VSync(n)
 // blocks until the next real vertical blank, which is also how the original game yields control
-// back to the display hardware between frames — every blocking loop in the translittered runtime
-// (Func_801909b4's retry loop, its 1000-frame main loop, RunPublisherSplashSequence's 480-frame
-// loop, the memory-card poll loop, etc.) relies on this to eventually let a new frame of
-// input/display state through. Desktop VSync (LibEtc.cs) is a no-op, so without this
-// adapter those loops would run to completion inside a single MonoGame Draw() call with no yield
-// back to Update().
+// back to the display hardware between frames — every blocking loop in a transliterated runtime
+// relies on this to eventually let a new frame of input/display state through. Desktop VSync
+// (LibEtc.cs) is a no-op, so without this adapter those loops would run to completion inside a
+// single MonoGame Draw() call with no yield back to Update().
 //
-// This class is a strict two-phase baton between exactly two threads (the game-logic thread running
-// the translittered SLUS_006_62.Main(), and the MonoGame host thread): only one side ever runs at a
-// time, preserving the original's single-threaded, one-frame-of-work-per-VSync semantics. The game
+// Examples, per title, since this file is shared: in Parasite Eve SLUS_006.62, Func_801909b4's
+// retry loop, its 1000-frame main loop, RunPublisherSplashSequence's 480-frame loop and the
+// memory-card poll loop. In DBZ Legends SLPS_003.55, the two STR players' frame loops —
+// PlayBandaiMovie @ 0x80020DE8 and PlayDbzOpeningMovie @ 0x80020A90, both spinning on VSync(4) —
+// and RunFrameLoop @ 0x800587A8. None of the Parasite Eve symbols above exists in the DBZ port,
+// and vice versa; the mechanism is what the two share.
+//
+// This class is a strict two-phase baton between exactly two threads — the game-logic thread
+// running the transliterated runtime's entry point (SLUS_006_62.Main() in Parasite Eve,
+// SLPS_003_55_exe.Main() through Game1.RunGameThread in DBZ Legends), and the MonoGame host
+// thread. Only one side ever runs at a time DURING Draw, which is where the handoff lives:
+// WaitFrameReadyAndPresent parks the host until the runtime reaches its next VSync, and
+// ReleaseGame, the last baton call in Draw, lets it go again. Across the host's Update the runtime
+// is running freely, so anything Update touches that the runtime also touches needs its own
+// synchronisation — see PadInputBackend.s_padGate, which exists for exactly that reason.
+// The baton preserves the original's single-threaded, one-frame-of-work-per-VSync semantics. The game
 // thread is not a "background simulation" — it is the same blocking call stack as the original,
 // just parked on a semaphore instead of a hardware interrupt wait.
 //
