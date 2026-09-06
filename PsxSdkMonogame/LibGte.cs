@@ -481,6 +481,46 @@ public static class LibGte
         return StOtz();
     }
 
+    // PARTIAL — and the distinction from RotAverage4 above matters, so it is stated first: that one
+    // is CERTAIN because its 124-byte body was read instruction by instruction at 0x8006D5D8. THIS
+    // ONE HAS NO SUCH BODY. No standalone RotAverage3 symbol has been found anywhere in the images;
+    // Avsz3's only known callers, FUN_800c3324 and FUN_800c42a4 in TITLE.EXE, inline the
+    // ldv3/rtpt/stsxy3/avsz3 macro sequence rather than call a linked helper.
+    //
+    // So this is reconstructed, not decoded, from three things that ARE closed:
+    //   * the PSY-Q libgte prototype, long RotAverage3(SVECTOR*, SVECTOR*, SVECTOR*, long*, long*, long*)
+    //   * RotAverage4 immediately above, whose real body fixes this family's house shape
+    //   * Avsz3 in this file, closed as CERTAIN against InitGeom's ZSF3 = 0x155
+    // If a real body ever turns up in an image, this comment is the thing to check it against.
+    //
+    // Why it is SIMPLER than its four-vertex sibling, not just shorter: RTPT is hard-wired to three
+    // vectors, so three vertices need exactly one GTE transform. RotAverage4 needs a second (LdV0 +
+    // RTPS for v3), and that second op is the sole reason it captures IR0 and FLAG and has to
+    // reconcile the Z-FIFO by hand before AVSZ4. None of that applies here: after the single RTPT,
+    // SZ1/SZ2/SZ3 already hold v0/v1/v2's results in the slots AVSZ3 reads, so there is nothing to
+    // fix up and no p/flag to capture. The caller does not want them either -- FUN_8003f6c0
+    // @ 0x8003F6C0 (VS.EXE), the one site that needs this, keeps only the OTZ, storing it into
+    // param_6[i] and forcing 0 up to 0x801.
+    //
+    // JUSTIFICATION: C# language bridge only, for the PARAMETER SHAPE, exactly as RotAverage4 above:
+    // the three vertices are SVECTOR objects while the three sxy destinations are words inside one
+    // primitive packet held in a byte array, so those must be a (buffer, offset) triple.
+    public static int RotAverage3(SVECTOR v0, SVECTOR v1, SVECTOR v2,
+        byte[] sxyBuf, int sxy0Off, int sxy1Off, int sxy2Off)
+    {
+        LdV3(v0, v1, v2);
+        Rtpt();
+        StSxy3(sxyBuf, sxy0Off, sxy1Off, sxy2Off);
+
+        // No Z-FIFO reconciliation, deliberately, and this is the one place a reader might expect
+        // the block RotAverage4 carries. Rtpt writes the fixed slots SZ1/SZ2/SZ3 rather than
+        // modelling the shift register, and Avsz3 sums exactly SZ1 + SZ2 + SZ3 -- so the state this
+        // port leaves after one RTPT is already the state AVSZ3 wants. SZ0 is stale here, as it is
+        // on the console, and AVSZ3 never reads it.
+        Avsz3();
+        return StOtz();
+    }
+
     // GHIDRA: gte_stlvnl — stores the CURRENT MAC1-3 (UNsaturated 32-bit accumulator, not IR) as 3
     // consecutive 32-bit words (CERTAIN: closed via raw `swc2 $mac1/$mac2/$mac3` decode at
     // 0x8003a5a8-0x8003a5ac — distinct from stlvl, which reads $ir1-3 instead).
@@ -848,6 +888,18 @@ public static class LibGte
     // so the 4-byte overload above cannot be used. Same "no scratchpad round-trip" convention as
     // StSxy() and StOpz().
     public static int StSz() => gteSZ[3];
+
+    // JUSTIFICATION: backend MonoGame only
+    // RELATION: read-only view of one Z-FIFO slot, for benches. Nothing in the transliterated
+    // runtime calls it, and it corresponds to no console instruction: the game reaches SZ through
+    // gte_stsz, which is StSz above and only ever sees slot 3.
+    //
+    // It exists because AVSZ3 and AVSZ4 differ ONLY in which slots they sum and by which scale
+    // factor, so a bench cannot tell a correct RotAverage3 from one accidentally written against
+    // AVSZ4 without seeing the individual slots. Exposing them lets the bench compute both answers
+    // and assert they differ on its input, which is what makes its main assertion discriminating
+    // rather than self-confirming.
+    public static ushort PeekSz(int slot) => gteSZ[slot & 3];
 
     // GHIDRA: gte_ldv3c — loads V0,V1,V2 (data regs 0-5) from 3 consecutive 8-byte TMDVertex-shaped
     // entries (packed vx,vy then vz,pad — CERTAIN: raw lwc2 $vxy0/$vz0/$vxy1/$vz1/$vxy2/$vz2 decode
