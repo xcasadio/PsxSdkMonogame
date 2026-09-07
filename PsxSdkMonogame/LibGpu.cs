@@ -550,6 +550,26 @@ public static class LibGpu
      * @param y Texture page Y position in frame buffer
      * @return Texture page ID
      */
+    // GHIDRA: GetGraphType @ 0x8007B798 (VS.EXE), 0x80077A54 and equivalents in the other overlays
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: libgpu's GPU-generation selector. The real routine is one instruction -- it returns
+    // a byte ResetGraph derived from the GPU's own status word -- and libgpu itself branches on it
+    // in GetTPage, SetDefDrawEnv, DumpTPage, DumpDrawEnv and PutDispEnv, always to choose between
+    // the early GPU's addressing and the retail one's.
+    //
+    // THIS PORT ALREADY COMMITTED TO THE RETAIL GPU, and did so before this method existed:
+    // GetTPage below folds the type-2 branch in unconditionally, which is what its
+    // `(y & 0x200) << 2` term IS. Returning anything but 2 here would make two parts of the same
+    // class disagree about the same hardware. So the constant is not a guess about the console; it
+    // is the value that makes this file self-consistent, and it is stated rather than implied.
+    //
+    // VS.EXE's FUN_80034818 is the first GAME function in this project to call it, twice per
+    // primitive, to pick 0xAE over 0x3E for a record's own halfword.
+    public static int GetGraphType()
+    {
+        return 2;
+    }
+
     // GHIDRA: GetTPage @ 0x80077a64
     // CERTAIN: pure bit-packing, no globals/side effects —
     // (tp & 3) << 7 | (abr & 3) << 5 | (y & 0x100) >> 4 | (x & 0x3ff) >> 6 | (y & 0x200) << 2.
