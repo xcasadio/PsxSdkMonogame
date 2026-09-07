@@ -4133,10 +4133,20 @@ public static class LibGpu
         buf[byteOffset + 7] = 0x3C;
     }
 
-    // GHIDRA: SetSemiTrans — the psyq macro `p->code |= 2` (no standalone function; it is inlined at
-    // every call site, e.g. Render3DRotatedPointWithOutline 0x800d27fc).
-    // The `abe == 0` case clears the bit, matching the macro's documented contract; every call site
-    // reached from this layer passes 1.
+    // GHIDRA: SetSemiTrans @ 0x8007AF5C (VS.EXE), 32 bytes, `void SetSemiTrans(void *p, int abe)`.
+    //
+    // THE EARLIER NOTE HERE WAS WRONG, and the way it was wrong is worth keeping. It said "no
+    // standalone function; it is inlined at every call site, e.g. Render3DRotatedPointWithOutline
+    // 0x800d27fc" -- an observation made in TITLE.EXE and stated as a fact about every image. VS.EXE
+    // links the real thing. Overlays are linked separately, so "inlined here" never generalises to
+    // "inlined everywhere", and the same over-generalisation is what put a reconstructed
+    // RotAverage3 in LibGte.
+    //
+    // The IMPLEMENTATION below was already right and is unchanged; only the claim behind it was
+    // false. The decoded body confirms both paths: `beq a1,zero` @0x8007AF5C splits them, the
+    // abe == 0 path is `lbu v0,0x7(a0)` / `andi v0,v0,0xfd` -- byte +7, bit 1 cleared, exactly what
+    // the `abe == 0` branch here does -- and the abe != 0 path is the prim-object OR, `p->code |= 2`.
+    // Every call site reached from this layer passes 1.
     public static void SetSemiTrans(byte[] buf, int byteOffset, int abe)
     {
         if (abe != 0)
