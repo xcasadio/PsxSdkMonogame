@@ -481,42 +481,59 @@ public static class LibGte
         return StOtz();
     }
 
-    // PARTIAL — and the distinction from RotAverage4 above matters, so it is stated first: that one
-    // is CERTAIN because its 124-byte body was read instruction by instruction at 0x8006D5D8. THIS
-    // ONE HAS NO SUCH BODY. No standalone RotAverage3 symbol has been found anywhere in the images;
-    // Avsz3's only known callers, FUN_800c3324 and FUN_800c42a4 in TITLE.EXE, inline the
-    // ldv3/rtpt/stsxy3/avsz3 macro sequence rather than call a linked helper.
+    // CERTAIN - read instruction by instruction at 0x800772E4 (VS.EXE), 88 bytes, exactly as
+    // RotAverage4 above was at 0x8006D5D8.
     //
-    // So this is reconstructed, not decoded, from three things that ARE closed:
-    //   * the PSY-Q libgte prototype, long RotAverage3(SVECTOR*, SVECTOR*, SVECTOR*, long*, long*, long*)
-    //   * RotAverage4 immediately above, whose real body fixes this family's house shape
-    //   * Avsz3 in this file, closed as CERTAIN against InitGeom's ZSF3 = 0x155
-    // If a real body ever turns up in an image, this comment is the thing to check it against.
+    // THIS REPLACES A RECONSTRUCTION, and the correction is worth recording because the
+    // reconstruction was wrong in a specific and predictable way. It was written under the claim
+    // "no standalone RotAverage3 symbol has been found anywhere in the images" -- true of the
+    // search made at the time, false of the images. Ghidra names it, and FUN_8003f6c0 @ 0x8003F6C0
+    // calls it twice.
     //
-    // Why it is SIMPLER than its four-vertex sibling, not just shorter: RTPT is hard-wired to three
-    // vectors, so three vertices need exactly one GTE transform. RotAverage4 needs a second (LdV0 +
-    // RTPS for v3), and that second op is the sole reason it captures IR0 and FLAG and has to
-    // reconcile the Z-FIFO by hand before AVSZ4. None of that applies here: after the single RTPT,
-    // SZ1/SZ2/SZ3 already hold v0/v1/v2's results in the slots AVSZ3 reads, so there is nothing to
-    // fix up and no p/flag to capture. The caller does not want them either -- FUN_8003f6c0
-    // @ 0x8003F6C0 (VS.EXE), the one site that needs this, keeps only the OTZ, storing it into
-    // param_6[i] and forcing 0 up to 0x801.
+    // WHAT THE RECONSTRUCTION GOT RIGHT: the operation sequence. ldv3 / RTPT / stsxy3 / AVSZ3 /
+    // stOTZ is exactly the real body, and the argument for why no Z-FIFO reconciliation belongs
+    // here holds -- one RTPT leaves SZ1/SZ2/SZ3 in the slots AVSZ3 reads.
     //
-    // JUSTIFICATION: C# language bridge only, for the PARAMETER SHAPE, exactly as RotAverage4 above:
-    // the three vertices are SVECTOR objects while the three sxy destinations are words inside one
-    // primitive packet held in a byte array, so those must be a (buffer, offset) triple.
+    // WHAT IT GOT WRONG: the SIGNATURE. It took six parameters and argued the p and flag outputs
+    // away -- "there is nothing to fix up and no p/flag to capture" -- reasoning from what the one
+    // caller keeps rather than from what the routine writes. The real routine takes EIGHT and
+    // writes through both:
+    //     0x80077320  gte_stFLAG t0     ; t0 = FLAG
+    //     0x80077324  stdp      t2      ; *p    = IR0
+    //     0x80077328  sw t0,0x0(t3)     ; *flag = FLAG
+    // The caller does discard them, so the six-parameter version returned the same OTZ. That made
+    // it a latent defect rather than a visible one, which is the only reason it survived a bench:
+    // an SDK routine is shared, and the next caller would have had nowhere to put its outputs.
+    //
+    // ORDER IS LOAD-BEARING. FLAG and IR0 are read after the RTPT and before the AVSZ3, so the flag
+    // reported is the RTPT's, not the average's. Moving either capture below Avsz3() would compile,
+    // would run, and would report a different error status.
+    //
+    // JUSTIFICATION: C# language bridge only, for the PARAMETER SHAPE, exactly as RotAverage4
+    // above: the three vertices are SVECTOR objects while the three sxy destinations are words
+    // inside one primitive packet held in a byte array, so those must be a (buffer, offset) triple,
+    // and the two scalar out-parameters must be single-element arrays.
     public static int RotAverage3(SVECTOR v0, SVECTOR v1, SVECTOR v2,
-        byte[] sxyBuf, int sxy0Off, int sxy1Off, int sxy2Off)
+        byte[] sxyBuf, int sxy0Off, int sxy1Off, int sxy2Off,
+        int[] pOut, int[] flagOut)
     {
         LdV3(v0, v1, v2);
         Rtpt();
         StSxy3(sxyBuf, sxy0Off, sxy1Off, sxy2Off);
 
-        // No Z-FIFO reconciliation, deliberately, and this is the one place a reader might expect
-        // the block RotAverage4 carries. Rtpt writes the fixed slots SZ1/SZ2/SZ3 rather than
-        // modelling the shift register, and Avsz3 sums exactly SZ1 + SZ2 + SZ3 -- so the state this
-        // port leaves after one RTPT is already the state AVSZ3 wants. SZ0 is stale here, as it is
-        // on the console, and AVSZ3 never reads it.
+        // PARTIAL, and it is the SAME gap RotAverage4 carries at the same point for the same
+        // reason: this port models neither IR0 nor the FLAG register, so the two writes the console
+        // performs here have nothing to read from. Zero is what RotAverage4 writes; writing the
+        // same keeps the pair consistent, and closing one means closing both.
+        pOut[0] = 0;    // stdp @0x80077324: IR0
+        flagOut[0] = 0; // sw   @0x80077328: the FLAG register
+
+        // No Z-FIFO reconciliation, deliberately, and this is where a reader might expect the block
+        // RotAverage4 carries. Rtpt writes the fixed slots SZ1/SZ2/SZ3 rather than modelling the
+        // shift register, and Avsz3 sums exactly SZ1 + SZ2 + SZ3, so the state this port leaves
+        // after one RTPT is already the state AVSZ3 wants. SZ0 is stale here, as on the console,
+        // and AVSZ3 never reads it. The real body settles what the reconstruction could only argue:
+        // it goes straight from stsxy3 to AVSZ3 with no fixup.
         Avsz3();
         return StOtz();
     }
