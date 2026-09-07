@@ -283,9 +283,34 @@ public static class LibDs
             int available = Math.Min(2048, read - payloadOffset);
             Array.Copy(sector, payloadOffset, payload, 0, available);
 
-            if (!PsxRam.WriteBytes(psxAddress + (i * 2048), payload))
+            int destination = psxAddress + (i * 2048);
+            if (!PsxRam.WriteBytes(destination, payload))
             {
-                break;
+                // FAIL LOUDLY AND SAY WHICH FAILURE IT IS. Breaking quietly here used to turn a
+                // destination problem into a read problem: the caller only saw "delivered fewer
+                // sectors than asked", which names the CD position and the sector count -- both of
+                // them correct -- and says nothing about the buffer. That cost a real debugging
+                // session once, on a staging region that was sized for an eleven-sector read and
+                // then handed a thirty-four-sector one.
+                //
+                // The two causes are genuinely different and the message now separates them: no
+                // region covers the address at all, or a region covers it and ends too early.
+                var resolved = PsxRam.AddressResolver?.Invoke(destination);
+                if (resolved == null)
+                {
+                    throw new IOException(
+                        $"CD read of {sectorCount} sector(s) from lba {lba} ({reg.HostPath}) " +
+                        $"stopped at sector {i}: no PsxRam region covers destination " +
+                        $"0x{destination:X8}.");
+                }
+
+                var (buffer, offset) = resolved.Value;
+                throw new IOException(
+                    $"CD read of {sectorCount} sector(s) from lba {lba} ({reg.HostPath}) stopped " +
+                    $"at sector {i}: the PsxRam region behind 0x{destination:X8} ends too early. " +
+                    $"It has {buffer.Length - offset} byte(s) left from there and the sector needs " +
+                    $"2048. The whole read needs 0x{sectorCount * 2048:X} byte(s) from " +
+                    $"0x{psxAddress:X8}; enlarge that region (never shrink it) to at least that.");
             }
 
             delivered++;
