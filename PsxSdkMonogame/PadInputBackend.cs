@@ -122,6 +122,31 @@ public static class PadInputBackend
     // the low half.
     public static uint PublishedActiveLow => s_published;
 
+    // JUSTIFICATION: backend MonoGame only
+    // RELATION: publishes a pad word directly, for HEADLESS runs only, where Poll() never runs
+    // because there is no host thread sampling a keyboard.
+    //
+    // WHY IT IS NEEDED. A headless diagnostic can boot an overlay and watch its state machines, but
+    // several of those machines are waiting on a button and will sit still forever without one --
+    // VS.EXE's RunBattleRound @ 0x80055F94 is the case that forced this: its two pad overrides at
+    // 0x80056358 are the only writers in the whole overlay that clear CtxFlags bits 12/13 and
+    // toggle bit 14, and until one of them fires the round body does nothing at all. A probe with
+    // no way to press a button cannot tell "the port is wrong" from "nobody pressed anything".
+    //
+    // The argument is ACTIVE-LOW, the same convention as PublishedActiveLow and the BIOS buffer, so
+    // a caller presses R1 on port 1 with `PressHeadless(~0x0800u)` and releases with
+    // `PressHeadless(0xFFFFFFFFu)`. It takes the same lock Poll and MuteUntilRelease take, so a
+    // headless caller cannot interleave with a host thread that happens to exist anyway; and it
+    // deliberately does NOT touch the mute latches, because a headless caller has no overlay switch
+    // to protect against.
+    public static void PressHeadless(uint activeLow)
+    {
+        lock (s_padGate)
+        {
+            s_published = activeLow;
+        }
+    }
+
     // JUSTIFICATION: PSX hardware adaptation only
     // RELATION: makes one physical press reach exactly one overlay, which on the console is what
     // the drive's own seek time did for free.

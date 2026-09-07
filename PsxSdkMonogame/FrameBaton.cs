@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 
 namespace PsxSdkMonogame;
@@ -94,11 +94,28 @@ public static class FrameBaton
     public static int HeadlessFrameBudget;
     private static int s_headlessYields;
 
+    // JUSTIFICATION: backend MonoGame only
+    // RELATION: how far a headless run has got, and a place for a bench to act on that.
+    //
+    // A headless diagnostic drives no host thread, so it has no per-frame moment of its own and no
+    // way to press a button, close a lid or watch a value at a chosen frame. Several of the
+    // machines these benches exist to observe are waiting on exactly such an event -- VS.EXE's
+    // RunBattleRound sits still until one of its two pad overrides fires -- so without a hook a
+    // bench cannot tell a broken port from an unpressed button.
+    //
+    // The hook runs on the GAME thread, inside the yield, before the budget is tested, and it is
+    // null in every non-headless run. ResetHeadless clears it, so one bench cannot leak a hook into
+    // the next.
+    public static int HeadlessFrameIndex => s_headlessYields;
+
+    public static System.Action<int>? HeadlessFrameHook;
+
     public static void ResetHeadless(int frameBudget)
     {
         RunHeadless = true;
         HeadlessFrameBudget = frameBudget;
         s_headlessYields = 0;
+        HeadlessFrameHook = null;
     }
 
     public static void YieldToHost()
@@ -106,6 +123,7 @@ public static class FrameBaton
         if (RunHeadless)
         {
             s_headlessYields++;
+            HeadlessFrameHook?.Invoke(s_headlessYields);
             if (HeadlessFrameBudget > 0 && s_headlessYields >= HeadlessFrameBudget)
             {
                 throw new GameShutdownException();
