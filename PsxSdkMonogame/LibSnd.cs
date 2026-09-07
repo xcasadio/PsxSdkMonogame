@@ -182,10 +182,32 @@ public static class LibSnd
         // Do nothing PSX SDK
         return default;
     }
+    // JUSTIFICATION: PSX hardware adaptation only
+    // RELATION: on the console this reports whether the SPU DMA carrying a VAB body into sound RAM
+    // has finished. SS_IMMEDIATE (0) answers now, SS_WAIT_COMPLETED (1) blocks until it has;
+    // PSY-Q's documented answer for "finished" is 1.
+    //
+    // THERE IS NO TRANSFER TO WAIT FOR HERE. SsVabTransBody above is a no-op, so nothing is ever in
+    // flight, and a transfer that never starts and has no work to do is observably complete. This
+    // is the same adaptation this port already made for the CD drive: the console polls a lens that
+    // has to physically arrive somewhere, the desktop reads a file that is already there, so the
+    // wait is not simulated -- it is answered. Rule 14: do not simulate PSX hardware when an
+    // equivalent observable contract suffices.
+    //
+    // WHY IT MATTERS, and it is not a detail. The only live caller in the port is VS.EXE's
+    // SoundCdLoadStep @ 0x8005F704, whose state 7 is exactly `if (SsVabTransCompleted(0) == 0)
+    // return state;`. Returning 0 made state 7 return itself for ever, so the battle loader's
+    // phase 1 -- which runs that machine until it returns 8 or more -- never advanced, the scene
+    // task was never created, and the screen stayed on the draw environment's own background. A
+    // `return default` was holding the whole battle scene shut.
+    //
+    // PARTIAL, stated plainly: this reports the transfer complete, it does not perform one. No VAB
+    // body reaches sound RAM and nothing will be audible until libsnd is actually implemented. What
+    // changes is that the game's own logic proceeds instead of spinning, which is the same trade
+    // every other stub in this file already makes -- the difference is that this one was load-bearing.
     public static short SsVabTransCompleted(short immediateFlag)
     {
-        // Do nothing PSX SDK
-        return default;
+        return 1;
     }
     public static short SsVabTransfer(object vh_addr, object vb_addr, short vabid, short i_flag)
     {
